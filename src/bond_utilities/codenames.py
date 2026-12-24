@@ -282,13 +282,13 @@ def codenames_by_scheme(
     """
     if count < 1:
         raise ValueError("count must be >= 1")
-    base = seed if seed is not None else 0
+    base: int | str = seed if seed is not None else make_rng(None).randrange(2**32)
     if scheme == "adjective_noun":
         return _generate_adj_noun(count, seed, separator)
     if scheme == "alliterative":
         return [alliterative_codename(derive_seed(f"{base}:{index}")) for index in range(count)]
     if scheme == "nato":
-        return [nato_codename(codename_for(f"M-{index}", seed), separator) for index in range(count)]
+        return [nato_codename(codename_for(f"M-{index}", base), separator) for index in range(count)]
     if scheme == "numeric":
         return [numeric_codename(f"M-{index}", base) for index in range(count)]
     if scheme == "token":

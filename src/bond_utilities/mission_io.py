@@ -12,10 +12,16 @@ explicitly selected.
 
 from __future__ import annotations
 
+import fcntl
 import hashlib
 import json
+import os
+import tempfile
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import TextIO
 
 import yaml  # type: ignore[import-untyped]
 
@@ -89,11 +95,50 @@ def validate_record(record: dict) -> dict:
     return record
 
 
+def _write_record_atomic(target: Path, record: dict, resolved_fmt: str) -> None:
+    """Serialize ``record`` to a sibling temp file and atomically replace ``target``."""
+
+    def write(handle: TextIO) -> None:
+        if resolved_fmt == "json":
+            json.dump(record, handle, indent=2, sort_keys=True)
+            handle.write("\n")
+        else:
+            yaml.safe_dump(record, handle, sort_keys=False)
+
+    descriptor, temp_name = tempfile.mkstemp(dir=target.parent, prefix=f".{target.name}.", suffix=".tmp")
+    temp_path = Path(temp_name)
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+            write(handle)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temp_path, target)
+    except BaseException:
+        temp_path.unlink(missing_ok=True)
+        raise
+
+
+@contextmanager
+def _exclusive_record_lock(target: Path) -> Iterator[None]:
+    """Hold an advisory exclusive lock on a sidecar file for ``target``."""
+    lock_path = target.with_name(f".{target.name}.lock")
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    with lock_path.open("a+", encoding="utf-8") as handle:
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+
+
 def save_record(record: dict, path: str | Path, fmt: str | None = None) -> Path:
     """Validate and write ``record`` as JSON (default) or YAML.
 
     ``fmt`` is inferred from the ``.yaml``/``.yml``/``.json`` suffix when
-    omitted. Parent directories are created as needed.
+    omitted. Parent directories are created as needed. The record is written
+    to a temporary file in the target directory, flushed and ``fsync``-ed,
+    then atomically moved into place so a failed write never truncates an
+    existing valid record.
 
     Args:
         record: The record mapping (validated before writing).
@@ -110,14 +155,12 @@ def save_record(record: dict, path: str | Path, fmt: str | None = None) -> Path:
     validate_record(record)
     target = Path(path)
     resolved_fmt = (fmt or target.suffix.lstrip(".") or "json").lower()
-    target.parent.mkdir(parents=True, exist_ok=True)
     if resolved_fmt in ("yaml", "yml"):
-        with target.open("w", encoding="utf-8") as handle:
-            yaml.safe_dump(record, handle, sort_keys=False)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        _write_record_atomic(target, record, "yaml")
     elif resolved_fmt == "json":
-        with target.open("w", encoding="utf-8") as handle:
-            json.dump(record, handle, indent=2, sort_keys=True)
-            handle.write("\n")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        _write_record_atomic(target, record, "json")
     else:
         raise ValueError(f"unsupported record format {resolved_fmt!r}")
     return target.resolve()
@@ -141,7 +184,10 @@ def load_record(path: str | Path) -> dict:
     suffix = target.suffix.lower()
     if suffix in (".yaml", ".yml"):
         with target.open("r", encoding="utf-8") as handle:
-            content = yaml.safe_load(handle)
+            try:
+                content = yaml.safe_load(handle)
+            except yaml.YAMLError as exc:
+                raise ValueError(f"malformed YAML record: {exc}") from exc
     elif suffix == ".json":
         with target.open("r", encoding="utf-8") as handle:
             content = json.load(handle)
@@ -302,6 +348,9 @@ def append_outcome(record_path: str | Path, outcome_update: dict, fmt: str | Non
     A record that carries no ``outcomes`` key yet (the key is optional under
     :data:`MISSION_SCHEMA`) starts from an empty mapping rather than raising.
 
+    Concurrent appends to the same path are serialized with an advisory
+    sidecar lock, and the save itself is an atomic replace.
+
     Args:
         record_path: Path to an existing mission record file.
         outcome_update: Mapping merged into ``record["outcomes"]``.
@@ -314,12 +363,14 @@ def append_outcome(record_path: str | Path, outcome_update: dict, fmt: str | Non
         MissionValidationError / ValueError / FileNotFoundError: Per
             :func:`load_record` / :func:`save_record`.
     """
-    record = load_record(record_path)
-    existing = record.get("outcomes")
-    outcomes = dict(existing) if isinstance(existing, dict) else {}
-    outcomes.update(outcome_update)
-    record["outcomes"] = outcomes
-    save_record(record, record_path, fmt=fmt)
+    target = Path(record_path)
+    with _exclusive_record_lock(target):
+        record = load_record(target)
+        existing = record.get("outcomes")
+        outcomes = dict(existing) if isinstance(existing, dict) else {}
+        outcomes.update(outcome_update)
+        record["outcomes"] = outcomes
+        save_record(record, target, fmt=fmt)
     return record
 
 

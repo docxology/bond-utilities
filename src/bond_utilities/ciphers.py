@@ -512,7 +512,7 @@ def playfair_decrypt(text: str, key: str) -> str:
     transformation.
 
     Args:
-        text: Ciphertext (letters only, uppercase).
+        text: Ciphertext (letters only, uppercase; ``J`` folds to ``I``).
         key: The keyword used for encryption.
 
     Returns:
@@ -524,7 +524,7 @@ def playfair_decrypt(text: str, key: str) -> str:
     """
     square = _playfair_square(key)
     positions = _playfair_positions(square)
-    cleaned = "".join(char for char in text.upper() if _is_letter(char))
+    cleaned = "".join("I" if char == "J" else char for char in text.upper() if _is_letter(char))
     if len(cleaned) % 2 != 0:
         raise ValueError("playfair ciphertext length must be even")
     out: list[str] = []
