@@ -1,0 +1,18 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - run: uv sync --locked --extra dev --python 3.14
+      - run: uv run --no-sync pytest tests/ --cov=src --cov-fail-under=90
+      - run: uv run --no-sync --with ruff ruff check src/ scripts/
+      - run: uv run --no-sync --with ruff ruff format --check src/ scripts/
+      - run: uv run --no-sync --with mypy --with types-PyYAML mypy src/ scripts/

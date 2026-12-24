@@ -94,6 +94,46 @@ class TestRecordMission:
         assert "provenance_verified" in proc.stdout
         assert "true" in proc.stdout
 
+    def test_verify_only_accepts_valid_record(self, tmp_path: Path) -> None:
+        out = tmp_path / "m-verify-only.json"
+        write = _run(
+            "record_mission.py",
+            "--mission-id",
+            "M-903",
+            "--payload",
+            '{"n": 2}',
+            "--out",
+            str(out),
+        )
+        assert write.returncode == 0, write.stderr
+
+        proc = _run("record_mission.py", "--verify-only", "--out", str(out))
+        assert proc.returncode == 0, proc.stderr
+        assert "provenance_verified" in proc.stdout
+        assert "true" in proc.stdout
+
+    def test_verify_only_fails_on_tampered_record(self, tmp_path: Path) -> None:
+        out = tmp_path / "m-tampered.json"
+        write = _run(
+            "record_mission.py",
+            "--mission-id",
+            "M-904",
+            "--payload",
+            '{"n": 3}',
+            "--out",
+            str(out),
+        )
+        assert write.returncode == 0, write.stderr
+        record = json.loads(out.read_text())
+        record["parameters"]["n"] = 999
+        out.write_text(json.dumps(record))
+
+        proc = _run("record_mission.py", "--verify-only", "--out", str(out))
+        assert proc.returncode != 0
+        assert "provenance_verified" in proc.stdout
+        assert "false" in proc.stdout
+        assert json.loads(out.read_text())["parameters"]["n"] == 999
+
 
 class TestCryptanalyze:
     def test_exit_zero_and_output(self) -> None:

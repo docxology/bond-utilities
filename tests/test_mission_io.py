@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import json
+import os
+import subprocess
+import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -143,10 +146,46 @@ class TestSaveLoad:
         with pytest.raises(MissionValidationError):
             load_record(target)
 
+    def test_load_malformed_yaml_raises_value_error(self, tmp_path: Path) -> None:
+        target = tmp_path / "bad.yaml"
+        target.write_text("mission_id: [oops\n")
+        with pytest.raises(ValueError, match="malformed YAML"):
+            load_record(target)
+
     def test_save_defaults_to_json_without_suffix(self, tmp_path: Path) -> None:
         target = tmp_path / "bare"
         save_record(_valid_record(), target)
         assert json.loads(target.read_text()) == _valid_record()
+
+
+class TestAtomicSave:
+    def test_failed_json_serialization_preserves_existing_record(self, tmp_path: Path) -> None:
+        target = tmp_path / "record.json"
+        original = _valid_record()
+        save_record(original, target)
+        before = target.read_bytes()
+
+        broken = _valid_record()
+        broken["parameters"] = {"bad": object()}
+        with pytest.raises(TypeError):
+            save_record(broken, target)
+
+        assert target.read_bytes() == before
+        assert load_record(target) == original
+        assert not list(tmp_path.glob("*.tmp"))
+
+    def test_failed_yaml_serialization_preserves_existing_record(self, tmp_path: Path) -> None:
+        target = tmp_path / "record.yaml"
+        save_record(_valid_record(), target, fmt="yaml")
+        before = target.read_bytes()
+
+        broken = _valid_record()
+        broken["parameters"] = {"bad": object()}
+        with pytest.raises(yaml.YAMLError):
+            save_record(broken, target, fmt="yaml")
+
+        assert target.read_bytes() == before
+        assert not list(tmp_path.glob("*.tmp"))
 
 
 class TestRecordProvenanceOutcome:
@@ -293,6 +332,11 @@ class TestLoadRecords:
         with pytest.raises(MissionValidationError, match="broken.json"):
             load_records(tmp_path)
 
+    def test_bad_yaml_raises_with_name(self, tmp_path: Path) -> None:
+        (tmp_path / "broken.yaml").write_text("mission_id: [oops\n")
+        with pytest.raises(MissionValidationError, match="broken.yaml"):
+            load_records(tmp_path)
+
 
 class TestRecordSummary:
     def test_fields(self) -> None:
@@ -364,6 +408,49 @@ class TestAppendOutcome:
 
         with pytest.raises(MissionValidationError, match="outcomes.*mapping"):
             append_outcome(target, {"consumed": True})
+
+
+class TestConcurrentAppend:
+    def test_parallel_appends_keep_every_outcome(self, tmp_path: Path) -> None:
+        target = tmp_path / "shared.json"
+        now = datetime(2026, 8, 4, tzinfo=timezone.utc)
+        record_provenance_outcome(
+            mission_id="M-100",
+            seed=100,
+            version="0.2.0",
+            input_payload={"n": 100},
+            outcome={},
+            path=target,
+            now=now,
+        )
+        worker = (
+            "import sys\n"
+            "from bond_utilities.mission_io import append_outcome\n"
+            "append_outcome(sys.argv[1], {sys.argv[2]: True})\n"
+        )
+        env = dict(os.environ)
+        src = str(Path(__file__).resolve().parents[1] / "src")
+        env["PYTHONPATH"] = src + os.pathsep + env.get("PYTHONPATH", "")
+        procs = [
+            subprocess.Popen(
+                [sys.executable, "-c", worker, str(target), f"writer_{index}"],
+                env=env,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+            for index in range(8)
+        ]
+        failures = []
+        for proc in procs:
+            _, stderr = proc.communicate(timeout=60)
+            if proc.returncode != 0:
+                failures.append(stderr)
+        assert not failures, failures
+
+        record = load_record(target)
+        assert record["outcomes"] == {f"writer_{index}": True for index in range(8)}
+        assert verify_provenance(record)
 
 
 class TestModuleSurface:

@@ -385,6 +385,9 @@ class TestPlayfair:
         with pytest.raises(ValueError, match="even"):
             playfair_decrypt("ABC", "KEY")
 
+    def test_ciphertext_with_j_folds_to_i(self) -> None:
+        assert playfair_decrypt("JF", "KEY") == playfair_decrypt("IF", "KEY")
+
     def test_empty_key_raises(self) -> None:
         with pytest.raises(ValueError, match="key must not be empty"):
             playfair_encrypt("HELLO", "")

@@ -127,6 +127,17 @@ class TestSchemes:
         assert all(len(name) == 8 and name.isalnum() and name.isupper() for name in names)
 
 
+class TestSeedNoneEntropy:
+    @pytest.mark.parametrize("scheme", ["alliterative", "nato", "numeric", "token"])
+    def test_seed_none_varies_across_calls(self, scheme: str) -> None:
+        names = {codenames_by_scheme(1, seed=None, scheme=scheme)[0] for _ in range(40)}
+        assert len(names) > 1
+
+    def test_generate_codenames_seed_none_varies_for_non_default_scheme(self) -> None:
+        names = {generate_codenames(1, seed=None, scheme="numeric")[0] for _ in range(40)}
+        assert len(names) > 1
+
+
 class TestNato:
     def test_known(self) -> None:
         assert nato_codename("QB7") == "QUEBEC-BRAVO-7"

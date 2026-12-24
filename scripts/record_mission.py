@@ -17,6 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
 from bond_utilities import (  # noqa: E402
     __version__,
+    load_record,
     record_provenance_outcome,
     verify_provenance,
 )
@@ -25,7 +26,7 @@ from bond_utilities.reporting import banner, print_kv  # noqa: E402
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Persist a BOND provenance-outcome mission record.")
-    parser.add_argument("--mission-id", required=True, help="stable mission identifier")
+    parser.add_argument("--mission-id", default=None, help="stable mission identifier")
     parser.add_argument("--codename", default=None, help="optional mission codename")
     parser.add_argument("--seed", type=str, default="20260804", help="reproducibility seed")
     # Default reads the live package version so this literal can never drift.
@@ -38,7 +39,28 @@ def main() -> int:
         action="store_true",
         help="re-verify the persisted record's provenance and print the verdict",
     )
+    parser.add_argument(
+        "--verify-only",
+        action="store_true",
+        help="verify an existing record at --out without rewriting it",
+    )
     args = parser.parse_args()
+
+    if args.verify_only:
+        record = load_record(Path(args.out))
+        verified = verify_provenance(record)
+        print(banner("MISSION RECORD VERIFIED"))
+        print_kv(
+            [
+                ("path", str(Path(args.out).resolve())),
+                ("mission_id", record["mission_id"]),
+                ("provenance_verified", "true" if verified else "false"),
+            ]
+        )
+        return 0 if verified else 1
+
+    if args.mission_id is None:
+        parser.error("--mission-id is required unless --verify-only is used")
 
     payload = json.loads(args.payload)
     record = record_provenance_outcome(
@@ -63,8 +85,10 @@ def main() -> int:
         ]
     )
     if args.verify:
-        verified = verify_provenance(record)
+        persisted = load_record(Path(args.out))
+        verified = verify_provenance(persisted)
         print_kv([("provenance_verified", "true" if verified else "false")])
+        return 0 if verified else 1
     return 0
 
 
