@@ -134,6 +134,22 @@ class TestRecordMission:
         assert "false" in proc.stdout
         assert json.loads(out.read_text())["parameters"]["n"] == 999
 
+    def test_non_object_payload_exits_cleanly(self, tmp_path: Path) -> None:
+        out = tmp_path / "m-bad-payload.json"
+        proc = _run(
+            "record_mission.py",
+            "--mission-id",
+            "M-905",
+            "--payload",
+            "[1,2]",
+            "--out",
+            str(out),
+        )
+        assert proc.returncode == 2
+        assert "--payload" in proc.stderr
+        assert "Traceback" not in proc.stderr
+        assert not out.exists()
+
 
 class TestCryptanalyze:
     def test_exit_zero_and_output(self) -> None:
@@ -152,6 +168,18 @@ class TestCryptanalyze:
         proc = _run("cryptanalyze.py", "--vigenere-length", "5", "SOMEVIGENERECIPHERTEXT")
         assert proc.returncode == 0, proc.stderr
         assert "vigenere_key" in proc.stdout
+
+    def test_letterless_text_exits_cleanly(self) -> None:
+        proc = _run("cryptanalyze.py", "123")
+        assert proc.returncode == 2
+        assert "at least one ASCII letter" in proc.stderr
+        assert "Traceback" not in proc.stderr
+
+    def test_vigenere_length_exceeds_letters_exits_cleanly(self) -> None:
+        proc = _run("cryptanalyze.py", "--vigenere-length", "10", "ABC")
+        assert proc.returncode == 2
+        assert "--vigenere-length" in proc.stderr
+        assert "Traceback" not in proc.stderr
 
 
 class TestZGenerateManuscriptVariables:

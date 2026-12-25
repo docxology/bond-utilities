@@ -12,10 +12,15 @@ explicitly selected.
 
 from __future__ import annotations
 
-import fcntl
+try:
+    import fcntl
+except ImportError:  # pragma: no cover - non-POSIX platforms
+    fcntl = None  # type: ignore[assignment]
+
 import hashlib
 import json
 import os
+import stat
 import tempfile
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -95,8 +100,28 @@ def validate_record(record: dict) -> dict:
     return record
 
 
+def _default_file_mode() -> int:
+    """Return the mode a regular ``open(..., "w")`` would create under the process umask."""
+    current_umask = os.umask(0)
+    os.umask(current_umask)
+    return 0o666 & ~current_umask
+
+
+def _fsync_directory(directory: Path) -> None:
+    """Flush directory metadata after a rename where the platform supports it."""
+    try:
+        directory_fd = os.open(directory, os.O_RDONLY)
+    except OSError:  # pragma: no cover - e.g. Windows cannot open directories for fsync
+        return
+    try:
+        os.fsync(directory_fd)
+    finally:
+        os.close(directory_fd)
+
+
 def _write_record_atomic(target: Path, record: dict, resolved_fmt: str) -> None:
     """Serialize ``record`` to a sibling temp file and atomically replace ``target``."""
+    target_mode = stat.S_IMODE(target.stat().st_mode) if target.exists() else _default_file_mode()
 
     def write(handle: TextIO) -> None:
         if resolved_fmt == "json":
@@ -112,7 +137,9 @@ def _write_record_atomic(target: Path, record: dict, resolved_fmt: str) -> None:
             write(handle)
             handle.flush()
             os.fsync(handle.fileno())
+        os.chmod(temp_path, target_mode)
         os.replace(temp_path, target)
+        _fsync_directory(target.parent)
     except BaseException:
         temp_path.unlink(missing_ok=True)
         raise
@@ -120,15 +147,24 @@ def _write_record_atomic(target: Path, record: dict, resolved_fmt: str) -> None:
 
 @contextmanager
 def _exclusive_record_lock(target: Path) -> Iterator[None]:
-    """Hold an advisory exclusive lock on a sidecar file for ``target``."""
+    """Hold an advisory exclusive lock on a persistent sidecar file for ``target``.
+
+    The ``.<record>.lock`` sidecar is intentionally left in place: unlinking a
+    lock file while another process is waiting on the old inode would break
+    mutual exclusion. Ledger scans ignore it because ``.lock`` is not a record
+    suffix.
+    """
+    lock_module = fcntl
+    if lock_module is None:  # pragma: no cover - non-POSIX
+        raise RuntimeError("advisory record locking requires the POSIX fcntl module")
     lock_path = target.with_name(f".{target.name}.lock")
     lock_path.parent.mkdir(parents=True, exist_ok=True)
     with lock_path.open("a+", encoding="utf-8") as handle:
-        fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+        lock_module.flock(handle.fileno(), lock_module.LOCK_EX)
         try:
             yield
         finally:
-            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+            lock_module.flock(handle.fileno(), lock_module.LOCK_UN)
 
 
 def save_record(record: dict, path: str | Path, fmt: str | None = None) -> Path:
@@ -138,7 +174,9 @@ def save_record(record: dict, path: str | Path, fmt: str | None = None) -> Path:
     omitted. Parent directories are created as needed. The record is written
     to a temporary file in the target directory, flushed and ``fsync``-ed,
     then atomically moved into place so a failed write never truncates an
-    existing valid record.
+    existing valid record. Replacing an existing record preserves its mode;
+    a new record honors the process umask, and the parent directory is
+    ``fsync``-ed after the rename where the platform supports it.
 
     Args:
         record: The record mapping (validated before writing).
@@ -261,7 +299,8 @@ def verify_provenance(record: dict) -> bool:
     Recomputes the canonical hash of ``record["parameters"]`` and compares it
     with ``provenance["input_hash"]``, checks the provenance seed matches the
     record seed, and confirms the schema version. Records without a full
-    provenance block return False.
+    provenance block, or whose parameters are not JSON-serializable (for
+    example a YAML date loaded by :func:`load_record`), return False.
 
     Args:
         record: A mission record mapping.
@@ -279,7 +318,7 @@ def verify_provenance(record: dict) -> bool:
         if provenance.get("seed") != record["seed"]:
             return False
         return provenance.get("schema_version") == MISSION_SCHEMA_VERSION
-    except MissionValidationError:
+    except (MissionValidationError, TypeError, ValueError):
         return False
 
 
@@ -287,8 +326,9 @@ def load_records(directory: str | Path) -> list[dict]:
     """Load and validate every mission-record file in ``directory``.
 
     Files are processed in sorted path order for deterministic output;
-    unsupported suffixes are ignored. A malformed or schema-invalid file
-    raises, wrapped with the offending filename.
+    unsupported suffixes (including ``.lock`` sidecars) are ignored. A
+    malformed or schema-invalid file raises, wrapped with the offending
+    filename.
 
     Args:
         directory: Directory to scan for ``.json`` / ``.yaml`` / ``.yml``.
@@ -349,7 +389,10 @@ def append_outcome(record_path: str | Path, outcome_update: dict, fmt: str | Non
     :data:`MISSION_SCHEMA`) starts from an empty mapping rather than raising.
 
     Concurrent appends to the same path are serialized with an advisory
-    sidecar lock, and the save itself is an atomic replace.
+    sidecar lock, and the save itself is an atomic replace. The
+    ``.<record>.lock`` sidecar is intentionally retained because removing it
+    while another process waits on its inode would break mutual exclusion; it
+    is ignored by :func:`load_records`.
 
     Args:
         record_path: Path to an existing mission record file.
@@ -362,6 +405,7 @@ def append_outcome(record_path: str | Path, outcome_update: dict, fmt: str | Non
     Raises:
         MissionValidationError / ValueError / FileNotFoundError: Per
             :func:`load_record` / :func:`save_record`.
+        RuntimeError: If advisory file locking is unavailable on the platform.
     """
     target = Path(record_path)
     with _exclusive_record_lock(target):

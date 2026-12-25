@@ -35,6 +35,14 @@ def main() -> int:
     args = parser.parse_args()
 
     text = " ".join(args.text) if args.text else "QBRANCH"
+    letter_count = sum(1 for char in text if char.isascii() and char.isalpha())
+    if letter_count == 0:
+        parser.error("message must contain at least one ASCII letter")
+    if args.vigenere_length is not None:
+        if args.vigenere_length < 1:
+            parser.error("--vigenere-length must be >= 1")
+        if args.vigenere_length > letter_count:
+            parser.error(f"--vigenere-length {args.vigenere_length} exceeds the message's {letter_count} ASCII letters")
     print(banner("CRYPTANALYSIS"))
     print_kv(
         [
