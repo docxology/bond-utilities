@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import json
 import os
+import stat
 import subprocess
 import sys
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from pathlib import Path
 
 import pytest
@@ -187,6 +188,36 @@ class TestAtomicSave:
         assert target.read_bytes() == before
         assert not list(tmp_path.glob("*.tmp"))
 
+    def test_new_record_honors_process_umask(self, tmp_path: Path) -> None:
+        target = tmp_path / "record.json"
+        previous_umask = os.umask(0o077)
+        try:
+            save_record(_valid_record(), target)
+        finally:
+            os.umask(previous_umask)
+        assert stat.S_IMODE(target.stat().st_mode) == 0o600
+
+    def test_rewrite_preserves_existing_mode(self, tmp_path: Path) -> None:
+        target = tmp_path / "record.json"
+        save_record(_valid_record(), target)
+        os.chmod(target, 0o640)
+
+        append_outcome(target, {"consumed": True})
+
+        assert stat.S_IMODE(target.stat().st_mode) == 0o640
+
+    def test_parent_directory_is_fsynced_after_replace(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        fsync_calls: list[int] = []
+        real_fsync = os.fsync
+
+        def recording_fsync(fd: int) -> None:
+            fsync_calls.append(fd)
+            real_fsync(fd)
+
+        monkeypatch.setattr(os, "fsync", recording_fsync)
+        save_record(_valid_record(), tmp_path / "record.json")
+        assert len(fsync_calls) == 2
+
 
 class TestRecordProvenanceOutcome:
     def _outcome(self) -> dict:
@@ -301,6 +332,21 @@ class TestVerifyProvenance:
         del record["seed"]
         assert verify_provenance(record) is False
 
+    def test_yaml_date_parameters_return_false(self, tmp_path: Path) -> None:
+        target = tmp_path / "date.yaml"
+        record = _valid_record()
+        record["parameters"] = {"when": date(2026, 8, 4)}
+        record["provenance"] = {
+            "input_hash": "x",
+            "seed": record["seed"],
+            "schema_version": MISSION_SCHEMA_VERSION,
+        }
+        save_record(record, target, fmt="yaml")
+
+        loaded = load_record(target)
+        assert isinstance(loaded["parameters"]["when"], date)
+        assert verify_provenance(loaded) is False
+
 
 class TestLoadRecords:
     def test_loads_json_and_yaml_sorted(self, tmp_path: Path) -> None:
@@ -409,6 +455,13 @@ class TestAppendOutcome:
         with pytest.raises(MissionValidationError, match="outcomes.*mapping"):
             append_outcome(target, {"consumed": True})
 
+    def test_lock_sidecar_is_retained_and_ignored_by_ledger_scan(self, tmp_path: Path) -> None:
+        _persisted(1, tmp_path)
+        append_outcome(tmp_path / "m1.json", {"consumed": True})
+
+        assert (tmp_path / ".m1.json.lock").exists()
+        assert [record["mission_id"] for record in load_records(tmp_path)] == ["M-1"]
+
 
 class TestConcurrentAppend:
     def test_parallel_appends_keep_every_outcome(self, tmp_path: Path) -> None:
@@ -451,6 +504,35 @@ class TestConcurrentAppend:
         record = load_record(target)
         assert record["outcomes"] == {f"writer_{index}": True for index in range(8)}
         assert verify_provenance(record)
+
+
+class TestPlatformWithoutFcntl:
+    def test_import_save_and_verify_succeed_without_fcntl(self, tmp_path: Path) -> None:
+        record_path = tmp_path / "record.json"
+        worker = (
+            "import sys\n"
+            "sys.modules['fcntl'] = None\n"
+            "sys.path.insert(0, sys.argv[1])\n"
+            "from bond_utilities import (\n"
+            "    append_outcome, load_record, record_provenance_outcome, verify_provenance,\n"
+            ")\n"
+            "record_provenance_outcome('M-1', 1, '1.0', {'n': 1}, {}, sys.argv[2])\n"
+            "assert verify_provenance(load_record(sys.argv[2]))\n"
+            "try:\n"
+            "    append_outcome(sys.argv[2], {'x': 1})\n"
+            "except RuntimeError as exc:\n"
+            "    assert 'fcntl' in str(exc)\n"
+            "else:\n"
+            "    raise AssertionError('append_outcome must report a clear locking error')\n"
+        )
+        src = str(Path(__file__).resolve().parents[1] / "src")
+        proc = subprocess.run(
+            [sys.executable, "-c", worker, src, str(record_path)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert proc.returncode == 0, proc.stderr
 
 
 class TestModuleSurface:

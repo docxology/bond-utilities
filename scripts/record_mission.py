@@ -62,7 +62,12 @@ def main() -> int:
     if args.mission_id is None:
         parser.error("--mission-id is required unless --verify-only is used")
 
-    payload = json.loads(args.payload)
+    try:
+        payload = json.loads(args.payload)
+    except json.JSONDecodeError as exc:
+        parser.error(f"--payload must be valid JSON: {exc.msg}")
+    if not isinstance(payload, dict):
+        parser.error("--payload must be a JSON object")
     record = record_provenance_outcome(
         mission_id=args.mission_id,
         seed=args.seed,
