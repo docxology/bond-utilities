@@ -1,5 +1,6 @@
 # bond-utilities documentation
 
+- [API index](api/README.md) (with [agent notes](api/AGENTS.md)) for package modules, CLIs, and platform boundaries.
 - [Quickstart](quickstart.md) for installation, CLI commands, and sample use.
 - [Library and worked examples](library.md) and [architecture](architecture.md)
   for the Q-BRANCH primitives and their place in the suite.
