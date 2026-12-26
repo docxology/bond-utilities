@@ -27,3 +27,7 @@ This check exercises the UTC scheduling helpers. See the
 ## License
 
 [MIT](LICENSE).
+
+## Repository standard
+
+- Cite this repository using [CITATION.cff](CITATION.cff).

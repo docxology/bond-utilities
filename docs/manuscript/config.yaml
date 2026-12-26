@@ -50,3 +50,11 @@ mission:
 testing:
   max_test_failures: 0
   coverage_gate_percent: 90
+
+files:
+  - "02_methods.md"
+  - "04_discussion.md"
+  - "99_references.md"
+publication:
+  repository_url: "https://github.com/docxology/bond-utilities"
+  year: "2026"
