@@ -4,15 +4,21 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
   test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: true
       - run: uv sync --locked --extra dev --python 3.14
       - run: uv run --no-sync pytest tests/ --cov=src --cov-fail-under=90
-      - run: uv run --no-sync --with ruff ruff check src/ scripts/
-      - run: uv run --no-sync --with ruff ruff format --check src/ scripts/
-      - run: uv run --no-sync --with mypy --with types-PyYAML mypy src/ scripts/
+      - run: uv run --no-sync ruff check src/ scripts/
+      - run: uv run --no-sync ruff format --check src/ scripts/
+      - run: uv run --no-sync mypy src/ scripts/

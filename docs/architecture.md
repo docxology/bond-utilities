@@ -181,6 +181,22 @@ optional); `load_records` batch-loads a directory in sorted order and wraps a
 malformed file with its filename; `record_summary` flattens a record for
 reporting.
 
+### Persistence and platform boundary
+
+`save_record` is portable atomic replacement: it writes a sibling temp file,
+flushes/fsyncs, preserves an existing target's mode, atomically `os.replace`s
+the target, and fsyncs the directory only where the platform supports opening
+directories (Windows skips that fsync and still completes the atomic replace).
+
+Advisory record locking for read-modify-write `append_outcome` is POSIX-only and
+uses `fcntl.flock` on a persistent `.<record>.lock` sidecar (the sidecar is
+intentionally retained so unlinking cannot break mutual exclusion). On platforms
+without `fcntl` — notably Windows — import, save, load, and provenance
+verification still work, but `append_outcome` fails closed with a clear
+`RuntimeError`; callers needing concurrent append on those platforms must
+provide an external single-writer discipline rather than assuming fcntl locking.
+`tests/test_mission_io.py::TestPlatformWithoutFcntl` pins this boundary.
+
 ### `reporting.py` — plain-text output
 
 `banner`, `format_table` (width-fitted, ragged rows rejected), `format_kv`
