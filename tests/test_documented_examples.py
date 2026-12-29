@@ -13,6 +13,7 @@ No mocks: every value below comes from calling the shipped functions.
 
 from __future__ import annotations
 
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -25,6 +26,7 @@ from bond_utilities.ciphers import (
     vigenere_break,
     vigenere_encrypt,
 )
+from bond_utilities.clock import t_minus
 from bond_utilities.codenames import nato_codename, numeric_codename
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -48,6 +50,18 @@ def _read(relative: str) -> str:
     path = PROJECT_ROOT / relative
     assert path.exists(), f"documented file missing: {relative}"
     return path.read_text(encoding="utf-8")
+
+
+def test_t_minus_documents_countdown_zero_at_the_target() -> None:
+    """The sign switches only after the target, even when the displayed duration is zero."""
+    target = datetime.fromisoformat("2026-08-04T10:00:00+00:00")
+    same_instant = datetime.fromisoformat("2026-08-04T12:00:00+02:00")
+    tick = timedelta(microseconds=1)
+    at_target = t_minus(target, now=same_instant)
+    assert at_target == "T-00:00:00"
+    assert at_target in (t_minus.__doc__ or "")
+    assert t_minus(target, now=same_instant - tick) == at_target
+    assert t_minus(target, now=same_instant + tick) == "T+00:00:00"
 
 
 class TestQuickstartExamples:

@@ -155,8 +155,9 @@ def t_minus(target: datetime, now: datetime | None = None) -> str:
         now: Reference instant; defaults to the current UTC time.
 
     Returns:
-        ``"T-{elapsed}"`` while ``now`` precedes the target, otherwise
-        ``"T+{elapsed}"`` (including at the exact target instant).
+        ``"T-{elapsed}"`` before the target, ``"T-00:00:00"`` at the target,
+        and ``"T+{elapsed}"`` after it. The sign is determined before the
+        duration is truncated to whole seconds.
     """
     target_utc = to_utc(target)
     current = to_utc(now) if now is not None else datetime.now(timezone.utc)

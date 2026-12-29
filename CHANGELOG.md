@@ -6,6 +6,11 @@ All notable changes to `bond-utilities` are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- Corrected the `t_minus` return documentation. The countdown includes the
+  target instant and switches to count-up only afterward.
+
 ## [0.3.0] - 2026-12-26
 
 ### Added
